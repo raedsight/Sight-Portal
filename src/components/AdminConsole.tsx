@@ -43,6 +43,7 @@ import { Client, Log, BgStyleType, ThemePreset, BugIssue } from "../types";
 import { SPREADSHEET_TEMPLATES } from "../data";
 import { UserProfile, syncThemePresets, saveThemePreset, deleteThemePreset } from "../firebase";
 import ThemePresets from "./ThemePresets";
+import UpgradeControllerTab from "./UpgradeControllerTab";
 import { sendTestBugEmail, getNotificationAuditHistory, getNotificationConfig } from "../services/bugNotificationService";
 import { syncClientMediaWithDrive, getOrProvisionClientFolder, DRIVE_ROOT_FOLDER_URL } from "../services/googleDrive";
 import { getAccessToken, googleSignIn } from "../firebaseAuth";
@@ -87,7 +88,7 @@ export default function AdminConsole({
   onRecordLog,
 }: AdminConsoleProps) {
   // Navigation tabs
-  const [activeTab, setActiveTab] = useState<"portals" | "users" | "themes" | "notifications">("portals");
+  const [activeTab, setActiveTab] = useState<"portals" | "users" | "themes" | "notifications" | "updates">("portals");
 
   // Google Drive client synchronization state
   const [syncingDriveClientId, setSyncingDriveClientId] = useState<string | null>(null);
@@ -487,6 +488,20 @@ export default function AdminConsole({
               </span>
             )}
           </button>
+          {isOwner && (
+            <button
+              onClick={() => setActiveTab("updates")}
+              title="Owner-only software upgrade, patch, and DLC distribution controller"
+              className={`px-4 py-2 text-xs font-mono uppercase tracking-wider font-bold transition border-b-2 -mb-[2px] cursor-pointer flex items-center gap-1.5 ${
+                activeTab === "updates"
+                  ? "border-amber-500 text-amber-400"
+                  : "border-transparent text-gray-500 hover:text-gray-300"
+              }`}
+            >
+              <Cloud className="h-3.5 w-3.5" />
+              Updates &amp; DLC
+            </button>
+          )}
         </div>
       </div>
 
@@ -1796,6 +1811,10 @@ export default function AdminConsole({
           </div>
 
         </div>
+      )}
+
+      {activeTab === "updates" && isOwner && (
+        <UpgradeControllerTab clients={clients} />
       )}
     </div>
   );

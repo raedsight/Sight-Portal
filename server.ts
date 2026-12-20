@@ -1,3 +1,4 @@
+import "dotenv/config";
 import express from "express";
 import path from "path";
 import fs from "fs";
@@ -11,6 +12,7 @@ import {
 import { BugNotificationPayload } from "./src/types";
 import { fetchPublicImage, UnsafeUrlError } from "./src/serverSafeFetch";
 import { registerInsightsRoutes, shortlistHostGuard, isUnitRow, RESERVED_STATUS, type ClientAccessCheck, type InsightsRoutes } from "./src/serverInsights";
+import { registerUpdateRoutes } from "./src/serverUpdates";
 
 async function startServer() {
   const app = express();
@@ -22,7 +24,7 @@ async function startServer() {
   // Request bodies: everything is read with a small limit, except the few portal endpoints that carry images
   // (media catalog, sheet push, Drive upload and folder setup, bug ticket screenshot). Those are read with a large limit, and
   // only after the request has shown a valid portal sign-in, so a stranger cannot make the server read 50 MB.
-  const LARGE_BODY_PATHS = new Set(["/api/sheet-data", "/api/media", "/api/drive/upload", "/api/drive/provision-folder", "/api/notify-bug"]);
+  const LARGE_BODY_PATHS = new Set(["/api/sheet-data", "/api/media", "/api/drive/upload", "/api/drive/provision-folder", "/api/notify-bug", "/api/admin/updates/packages", "/api/admin/updates/chunks/check"]);
   const smallJson = express.json({ limit: "256kb" });
   const largeJson = express.json({ limit: "50mb" });
   let insightsRoutes: InsightsRoutes | null = null;
@@ -1094,6 +1096,23 @@ async function startServer() {
   });
   clientWriteCheck = insights.authorizeWrite;
   insightsRoutes = insights;
+
+  // Owner-only software upgrade, patch & DLC controller routes (Cloudflare R2 + local fallback)
+  await registerUpdateRoutes(app, {
+    authorizeOwner: insights.authorizeOwner,
+    portalBaseUrl,
+    notifyClientUpdate: (clientSlug, payload) => {
+      const msg = JSON.stringify({ event: "update_available", timestamp: new Date().toISOString(), client_slug: clientSlug, payload });
+      let count = 0;
+      wss.clients.forEach((client: any) => {
+        if (client.readyState === WebSocket.OPEN && socketIsFor(client, clientSlug)) {
+          client.send(msg);
+          count++;
+        }
+      });
+      return count;
+    },
+  });
 
   if (process.env.NODE_ENV !== "production") {
     const vite = await createViteServer({

@@ -709,6 +709,8 @@ export interface InsightsRoutes {
   authorizeWrite: ClientAccessCheck;
   // For the admin console only: the owner and admins. Answers the request itself and returns null when refused.
   authorizeAdmin: (req: Request, res: Response) => Promise<PortalUser | null>;
+  // Strictly for the portal owner only (software upgrades, DLC & patch distribution).
+  authorizeOwner: (req: Request, res: Response) => Promise<PortalUser | null>;
   // For the Google Drive endpoints: any portal account with a portal assigned (sign-in sent in X-Portal-Auth)
   authorizeMember: (req: Request, res: Response) => Promise<boolean>;
   // True when the request carries a valid portal sign-in (in X-Portal-Auth or Authorization). Answers nothing
@@ -891,6 +893,21 @@ export async function registerInsightsRoutes(app: Express, options: InsightsOpti
     if (!user) return null;
     if (user.role !== "owner" && user.role !== "admin") {
       res.status(403).json({ status: "error", error: "Only the owner and admins can do this." });
+      return null;
+    }
+    return user;
+  };
+
+  const authorizeOwner = async (req: Request, res: Response): Promise<PortalUser | null> => {
+    if (!admin) {
+      if (process.env.NODE_ENV !== "production" && isLoopback(req)) return { email: DEFAULT_ADMIN_EMAIL, role: "owner", clientId: "", clientIds: [] };
+      res.status(503).json({ status: "error", error: "This needs the FIREBASE_SERVICE_ACCOUNT secret on the server." });
+      return null;
+    }
+    const user = await identify(req, res);
+    if (!user) return null;
+    if (user.role !== "owner") {
+      res.status(403).json({ status: "error", error: "Only the portal owner can manage updates, patches, and DLC." });
       return null;
     }
     return user;
@@ -1410,5 +1427,5 @@ export async function registerInsightsRoutes(app: Express, options: InsightsOpti
     }
   };
 
-  return { authorize, authorizeWrite, authorizeAdmin, authorizeMember, hasValidSignIn, listModeratorEmails, loadSheetRows };
+  return { authorize, authorizeWrite, authorizeAdmin, authorizeOwner, authorizeMember, hasValidSignIn, listModeratorEmails, loadSheetRows };
 }
