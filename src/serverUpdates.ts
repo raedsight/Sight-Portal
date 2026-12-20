@@ -334,20 +334,33 @@ interface SigningKeys {
 }
 
 function loadOrCreateSigningKeys(localDir: string): SigningKeys {
-  let privateKey: crypto.KeyObject;
-  const envPem = (process.env.UPDATES_SIGNING_PRIVATE_KEY_PEM || "").trim();
+  let privateKey: crypto.KeyObject | null = null;
+  let envPem = (process.env.UPDATES_SIGNING_PRIVATE_KEY_PEM || "").trim();
+  if ((envPem.startsWith('"') && envPem.endsWith('"')) || (envPem.startsWith("'") && envPem.endsWith("'"))) {
+    envPem = envPem.slice(1, -1).trim();
+  }
   const keyFile = path.join(localDir, "signing-key.pem");
 
   if (envPem) {
-    privateKey = crypto.createPrivateKey(envPem.replace(/\\n/g, "\n"));
-  } else if (fs.existsSync(keyFile)) {
+    try {
+      privateKey = crypto.createPrivateKey(envPem.replace(/\\n/g, "\n"));
+    } catch (err) {
+      console.error("[SightUpdater] Invalid UPDATES_SIGNING_PRIVATE_KEY_PEM secret; falling back to local key:", err);
+    }
+  }
+  if (!privateKey && fs.existsSync(keyFile)) {
     privateKey = crypto.createPrivateKey(fs.readFileSync(keyFile, "utf8"));
-  } else {
+  }
+  if (!privateKey) {
     const pair = crypto.generateKeyPairSync("ec", { namedCurve: "prime256v1" });
     privateKey = pair.privateKey;
-    fs.mkdirSync(localDir, { recursive: true });
-    fs.writeFileSync(keyFile, privateKey.export({ type: "pkcs8", format: "pem" }), { mode: 0o600 });
-    console.log(`[SightUpdater] Generated ECDSA P-256 signing key at ${keyFile}`);
+    try {
+      fs.mkdirSync(localDir, { recursive: true });
+      fs.writeFileSync(keyFile, privateKey.export({ type: "pkcs8", format: "pem" }), { mode: 0o600 });
+      console.log(`[SightUpdater] Generated ECDSA P-256 signing key at ${keyFile}`);
+    } catch (err) {
+      console.warn("[SightUpdater] Could not persist dev signing key to disk (read-only fs):", err);
+    }
   }
 
   const pubKey = crypto.createPublicKey(privateKey);
