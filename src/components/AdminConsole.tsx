@@ -37,7 +37,8 @@ import {
   Send,
   Cloud,
   FolderCheck,
-  Folder
+  Folder,
+  Power
 } from "lucide-react";
 import { Client, Log, BgStyleType, ThemePreset, BugIssue } from "../types";
 import { SPREADSHEET_TEMPLATES } from "../data";
@@ -47,6 +48,7 @@ import UpgradeControllerTab from "./UpgradeControllerTab";
 import { sendTestBugEmail, getNotificationAuditHistory, getNotificationConfig } from "../services/bugNotificationService";
 import { syncClientMediaWithDrive, getOrProvisionClientFolder, DRIVE_ROOT_FOLDER_URL } from "../services/googleDrive";
 import { getAccessToken, googleSignIn } from "../firebaseAuth";
+import { portalJsonHeaders } from "../portalApi";
 
 interface AdminConsoleProps {
   clients: Client[];
@@ -92,6 +94,72 @@ export default function AdminConsole({
 
   // Google Drive client synchronization state
   const [syncingDriveClientId, setSyncingDriveClientId] = useState<string | null>(null);
+  const [appActiveByClient, setAppActiveByClient] = useState<Record<string, boolean>>({});
+  const [togglingActivationClientId, setTogglingActivationClientId] = useState<string | null>(null);
+
+  const canToggleClientActivation = (clientId: string): boolean => {
+    const role = currentUserProfile?.role;
+    if (role === "owner" || role === "admin") return true;
+    if (role === "moderator") {
+      const assigned = currentUserProfile?.clientIds || (currentUserProfile?.clientId ? [currentUserProfile.clientId] : []);
+      return assigned.includes(clientId);
+    }
+    return false;
+  };
+
+  useEffect(() => {
+    let cancelled = false;
+    const loadStates = async () => {
+      const headers = await portalJsonHeaders();
+      const entries = await Promise.all(
+        clients
+          .filter((c) => canToggleClientActivation(c.id))
+          .map(async (c) => {
+            try {
+              const resp = await fetch(`/api/app-activation/manage?slug=${encodeURIComponent(c.id)}`, { headers });
+              const data = await resp.json();
+              if (resp.ok && typeof data?.active === "boolean") return [c.id, data.active] as const;
+            } catch {}
+            return [c.id, c.appActive !== false] as const;
+          })
+      );
+      if (!cancelled) {
+        setAppActiveByClient((prev) => ({ ...prev, ...Object.fromEntries(entries) }));
+      }
+    };
+    if (clients.length > 0) void loadStates();
+    return () => { cancelled = true; };
+  }, [clients.map((c) => c.id).join(","), currentUserProfile?.role]);
+
+  const handleToggleAppActivation = async (targetClient: Client) => {
+    const current = appActiveByClient[targetClient.id] ?? (targetClient.appActive !== false);
+    const next = !current;
+    setTogglingActivationClientId(targetClient.id);
+    try {
+      const headers = await portalJsonHeaders();
+      const resp = await fetch("/api/app-activation", {
+        method: "PUT",
+        headers,
+        body: JSON.stringify({ slug: targetClient.id, active: next }),
+      });
+      const data = await resp.json();
+      if (!resp.ok) throw new Error(data?.error || "Could not update app activation.");
+      setAppActiveByClient((prev) => ({ ...prev, [targetClient.id]: data.active === true }));
+      if (onRecordLog) {
+        onRecordLog({
+          clientId: targetClient.id,
+          clientName: targetClient.name,
+          type: "config_change",
+          status: "success",
+          details: `SightViz app ${data.active ? "activated" : "deactivated"} for ${targetClient.name}.`,
+        });
+      }
+    } catch (err: any) {
+      alert(err?.message || "Could not update app activation.");
+    } finally {
+      setTogglingActivationClientId(null);
+    }
+  };
   const [driveSyncAlert, setDriveSyncAlert] = useState<{
     clientId: string;
     clientName: string;
@@ -1088,9 +1156,14 @@ export default function AdminConsole({
                             {client.company} • UE5: {client.ue5Endpoint}
                           </p>
                         </div>
-                        <span className="label text-[var(--accent)]">
-                          {isActiveCard ? "Active" : "Staged"}
-                        </span>
+                        {(() => {
+                          const isAppActive = appActiveByClient[client.id] ?? (client.appActive !== false);
+                          return (
+                            <span className={`label ${isAppActive ? "text-[var(--accent)]" : "text-rose-400"}`}>
+                              {isAppActive ? (isActiveCard ? "Active" : "Staged") : "Deactivated"}
+                            </span>
+                          );
+                        })()}
                       </div>
 
                       <div className="mt-6 flex flex-wrap gap-2 items-center">
@@ -1160,15 +1233,39 @@ export default function AdminConsole({
                           </button>
                         )}
 
-                        <button
-                          id={`launch-portal-btn-${client.id}`}
-                          onClick={() => onSelectClientView(client)}
-                          title="Launch dedicated interactive workspace for this client"
-                          className="btn-primary py-1.5 px-4 text-[0.65rem] ml-auto flex items-center gap-1.5 cursor-pointer"
-                        >
-                          <ExternalLink className="h-3 w-3" />
-                          Go to Portal
-                        </button>
+                        <div className="ml-auto flex items-center gap-2">
+                          {canToggleClientActivation(client.id) && (() => {
+                            const isAppActive = appActiveByClient[client.id] ?? (client.appActive !== false);
+                            const isToggling = togglingActivationClientId === client.id;
+                            return (
+                              <button
+                                type="button"
+                                id={`toggle-activation-btn-${client.id}`}
+                                disabled={isToggling}
+                                onClick={() => void handleToggleAppActivation(client)}
+                                title={isAppActive ? "Deactivate SightViz app for this client" : "Activate SightViz app for this client"}
+                                className={`py-1.5 px-3 text-[0.65rem] rounded-lg font-mono font-bold border flex items-center gap-1.5 cursor-pointer disabled:opacity-50 transition ${
+                                  isAppActive
+                                    ? "bg-rose-500/15 hover:bg-rose-500/25 border-rose-500/40 text-rose-300"
+                                    : "bg-emerald-500/15 hover:bg-emerald-500/25 border-emerald-500/40 text-emerald-300"
+                                }`}
+                              >
+                                <Power className="h-3 w-3" />
+                                {isToggling ? "Saving..." : isAppActive ? "Deactivate App" : "Activate App"}
+                              </button>
+                            );
+                          })()}
+
+                          <button
+                            id={`launch-portal-btn-${client.id}`}
+                            onClick={() => onSelectClientView(client)}
+                            title="Launch dedicated interactive workspace for this client"
+                            className="btn-primary py-1.5 px-4 text-[0.65rem] flex items-center gap-1.5 cursor-pointer"
+                          >
+                            <ExternalLink className="h-3 w-3" />
+                            Go to Portal
+                          </button>
+                        </div>
                       </div>
                     </div>
                   );
