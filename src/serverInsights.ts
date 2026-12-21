@@ -314,6 +314,9 @@ interface AdminContext {
   // The PIN an advisor types in the Unreal app to reserve a unit ("0000" until someone changes it)
   getReservationPin: (slug: string) => Promise<string>;
   setReservationPin: (slug: string, pin: string) => Promise<void>;
+  // Whether the Unreal app is activated for this client (defaults to true unless explicitly deactivated)
+  getAppActive: (slug: string) => Promise<boolean>;
+  setAppActive: (slug: string, active: boolean) => Promise<void>;
   // The unit rows the portal keeps for a client (its sheet data), or null when it has none
   getSheetRows: (slug: string) => Promise<Record<string, any>[] | null>;
   // Sets a unit's Availability in the portal's sheet data. False when the unit is not in it.
@@ -452,6 +455,8 @@ async function createAdminContext(): Promise<AdminContext | null> {
       clientExists: async (slug) => (await db.collection("clients").doc(slug).get()).exists,
       getReservationPin: async (slug) => asReservationPin((await db.collection("clients").doc(slug).get()).data()?.reservationPin),
       setReservationPin: async (slug, pin) => { await db.collection("clients").doc(slug).update({ reservationPin: pin }); },
+      getAppActive: async (slug) => (await db.collection("clients").doc(slug).get()).data()?.appActive !== false,
+      setAppActive: async (slug, active) => { await db.collection("clients").doc(slug).update({ appActive: active }); },
       getSheetRows: async (slug) => {
         const rows = (await db.collection("clients").doc(slug).get()).data()?.sheetData?.rows;
         return Array.isArray(rows) ? rows : null;
@@ -1324,6 +1329,59 @@ export async function registerInsightsRoutes(app: Express, options: InsightsOpti
     } catch (e: any) {
       console.error("[Insights] Could not save a reservation PIN:", e?.message || e);
       res.status(500).json({ status: "error", error: "The PIN could not be saved." });
+    }
+  });
+
+  // App Activation: Unreal checks GET /api/app-activation?slug=<client_slug> on startup.
+  // Only owner, admin, and assigned moderators can read/toggle activation in the portal (staffOrLocal).
+  const localAppActive = new Map<string, boolean>();
+  const appActiveOf = async (clientSlug: string): Promise<boolean> =>
+    admin ? admin.getAppActive(clientSlug) : (localAppActive.has(clientSlug) ? localAppActive.get(clientSlug)! : true);
+
+  app.get("/api/app-activation", async (req, res) => {
+    if (limited(req, res, "app-activation", 60, 60_000)) return;
+    const clientSlug = cleanSlug(req.query.slug ?? req.query.client_slug);
+    if (!clientSlug) return res.status(400).json({ status: "error", error: "slug is required." });
+    try {
+      const active = await appActiveOf(clientSlug);
+      res.json({
+        status: "ok",
+        client_slug: clientSlug,
+        active,
+        message: active ? "" : "Please contact Sight Solutions to Activate SightViz",
+      });
+    } catch (e: any) {
+      console.error("[Insights] Could not read app activation state:", e?.message || e);
+      res.status(500).json({ status: "error", error: "Could not read app activation state." });
+    }
+  });
+
+  app.get("/api/app-activation/manage", async (req, res) => {
+    const clientSlug = cleanSlug(req.query.slug);
+    if (!clientSlug) return res.status(400).json({ status: "error", error: "slug is required." });
+    if (!(await staffOrLocal(req, res, clientSlug))) return;
+    try {
+      res.json({ status: "ok", client_slug: clientSlug, active: await appActiveOf(clientSlug) });
+    } catch (e: any) {
+      console.error("[Insights] Could not read app activation state:", e?.message || e);
+      res.status(500).json({ status: "error", error: "Could not read app activation state." });
+    }
+  });
+
+  app.put("/api/app-activation", async (req, res) => {
+    const clientSlug = cleanSlug(req.body?.slug);
+    const active = req.body?.active;
+    if (!clientSlug || typeof active !== "boolean") {
+      return res.status(400).json({ status: "error", error: "slug and boolean active are required." });
+    }
+    if (!(await staffOrLocal(req, res, clientSlug))) return;
+    try {
+      if (admin) await admin.setAppActive(clientSlug, active);
+      else localAppActive.set(clientSlug, active);
+      res.json({ status: "ok", client_slug: clientSlug, active });
+    } catch (e: any) {
+      console.error("[Insights] Could not save app activation state:", e?.message || e);
+      res.status(500).json({ status: "error", error: "Could not save app activation state." });
     }
   });
 
