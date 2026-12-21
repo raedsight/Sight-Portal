@@ -155,6 +155,41 @@ export default function InsightsTab({ clientId, clientName }: { clientId: string
   const [pinSaving, setPinSaving] = useState(false);
   const [pinSaved, setPinSaved] = useState(false);
 
+  // App Activation status (only owner, admin, and assigned moderators receive this from /api/app-activation/manage)
+  const [appActive, setAppActive] = useState<boolean | null>(null);
+  const [appActiveSaving, setAppActiveSaving] = useState(false);
+
+  useEffect(() => {
+    let cancelled = false;
+    setAppActive(null);
+    authorizedFetch(`/api/app-activation/manage?slug=${encodeURIComponent(clientId)}`)
+      .then((data) => {
+        if (cancelled || typeof data?.active !== "boolean") return;
+        setAppActive(data.active);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [clientId]);
+
+  const toggleAppActivation = async () => {
+    if (appActive === null) return;
+    const next = !appActive;
+    setAppActiveSaving(true);
+    try {
+      const data = await authorizedFetch("/api/app-activation", {
+        method: "PUT",
+        body: JSON.stringify({ slug: clientId, active: next }),
+      });
+      setAppActive(data.active === true);
+    } catch (e: any) {
+      setError(e?.message || "Could not update app activation state.");
+    } finally {
+      setAppActiveSaving(false);
+    }
+  };
+
   useEffect(() => {
     let cancelled = false;
     setReservationPin(null);
@@ -347,6 +382,34 @@ export default function InsightsTab({ clientId, clientName }: { clientId: string
             {activeTraffic.analyticsBatchesPerMinute} analytics batches a minute ({activeTraffic.sessionBatchesPerMinute} per visit).
             Unreal sends analytics every {activeTraffic.flushSeconds} seconds.
           </p>
+        </div>
+      )}
+
+      {appActive !== null && (
+        <div className="flex flex-wrap items-center justify-between gap-3 p-3 rounded-lg border border-white/10 bg-white/5">
+          <div className="flex items-center gap-3">
+            <div className="text-xs font-bold text-white uppercase tracking-wider">SightViz App Activation</div>
+            <span
+              className={`px-2 py-0.5 rounded-full text-[11px] font-bold uppercase tracking-wider ${
+                appActive
+                  ? "bg-emerald-500/20 text-emerald-300 border border-emerald-500/40"
+                  : "bg-red-500/20 text-red-300 border border-red-500/40"
+              }`}
+            >
+              {appActive ? "Active" : "Deactivated"}
+            </span>
+          </div>
+          <button
+            onClick={() => void toggleAppActivation()}
+            disabled={appActiveSaving}
+            className={`px-3.5 py-1.5 rounded-lg text-xs font-bold cursor-pointer disabled:opacity-50 transition ${
+              appActive
+                ? "bg-red-500/20 hover:bg-red-500/30 border border-red-500/40 text-red-200"
+                : "bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-500/40 text-emerald-200"
+            }`}
+          >
+            {appActiveSaving ? "Saving..." : appActive ? "Deactivate App" : "Activate App"}
+          </button>
         </div>
       )}
 
